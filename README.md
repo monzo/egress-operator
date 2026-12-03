@@ -118,6 +118,12 @@ reads the server's handshake as it passes through, and adds `tls_version`, `tls_
 `tls_key_exchange_group` and `tls_key_exchange_group_id` to the cluster access log. The fields are `null` for
 connections that don't start with TLS.
 
+The module also counts connections in Envoy stats, which the admin endpoint serves with the gateway's other metrics.
+The operator adds `stats_tags` so each dimension is one metric with a label, e.g.
+`envoy_dynamicmodulescustom_tls_observer_version{tls_version="tls13"}`. The others are `..._cipher_suite`
+(`tls_cipher_suite`), `..._key_exchange` (`tls_key_exchange`) and `..._group` (`tls_key_exchange_group`), plus
+`..._not_tls` for connections that don't start with TLS.
+
 `ENVOY_IMAGE` must be an Envoy image with `libtls_observer.so`, built for the same Envoy version, in its
 `ENVOY_DYNAMIC_MODULES_SEARCH_PATH`. If it isn't, Envoy fails to start on gateways with the observer turned on.
 

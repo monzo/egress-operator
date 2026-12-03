@@ -14,6 +14,7 @@ import (
 	envoycorev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	envoyendpoint "github.com/envoyproxy/go-control-plane/envoy/config/endpoint/v3"
 	envoylistener "github.com/envoyproxy/go-control-plane/envoy/config/listener/v3"
+	metricsv3 "github.com/envoyproxy/go-control-plane/envoy/config/metrics/v3"
 	streamv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/access_loggers/stream/v3"
 	aggregatev3 "github.com/envoyproxy/go-control-plane/envoy/extensions/clusters/aggregate/v3"
 	dynamicmodulesv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/dynamic_modules/v3"
@@ -73,6 +74,19 @@ var tlsObserverLogFields = map[string]string{
 	"tls_key_exchange":          "%FILTER_STATE(egress.tls.key_exchange:PLAIN)%",
 	"tls_key_exchange_group":    "%FILTER_STATE(egress.tls.group:PLAIN)%",
 	"tls_key_exchange_group_id": "%FILTER_STATE(egress.tls.group_id:PLAIN)%",
+}
+
+// The tls_observer module can't tag its counters, so it puts each value in the counter name, e.g.
+// dynamicmodulescustom.tls_observer.group.x25519mlkem768. These tags turn each dimension into one metric with
+// the value as a label.
+var tlsObserverStatsTags = []struct {
+	dimension string
+	tagName   string
+}{
+	{dimension: "version", tagName: "tls_version"},
+	{dimension: "cipher_suite", tagName: "tls_cipher_suite"},
+	{dimension: "key_exchange", tagName: "tls_key_exchange"},
+	{dimension: "group", tagName: "tls_key_exchange_group"},
 }
 
 const (
@@ -234,6 +248,19 @@ func tlsObserverFilter() (*envoylistener.Filter, error) {
 	}, nil
 }
 
+func tlsObserverStatsConfig() *metricsv3.StatsConfig {
+	statsConfig := &metricsv3.StatsConfig{}
+	for _, tag := range tlsObserverStatsTags {
+		statsConfig.StatsTags = append(statsConfig.StatsTags, &metricsv3.TagSpecifier{
+			TagName: tag.tagName,
+			TagValue: &metricsv3.TagSpecifier_Regex{
+				Regex: fmt.Sprintf(`^dynamicmodulescustom\.tls_observer\.%s(\.(.+))$`, tag.dimension),
+			},
+		})
+	}
+	return statsConfig
+}
+
 func envoyConfig(es *egressv1.ExternalService) (string, error) {
 	adminAccessLog, err := getAdminAccessLog(es)
 	if err != nil {
@@ -276,6 +303,9 @@ func envoyConfig(es *egressv1.ExternalService) (string, error) {
 			AccessLog: adminAccessLog,
 		},
 		StaticResources: &bootstrap.Bootstrap_StaticResources{},
+	}
+	if es.Spec.EnvoyTlsObserver {
+		config.StatsConfig = tlsObserverStatsConfig()
 	}
 
 	for _, port := range es.Spec.Ports {

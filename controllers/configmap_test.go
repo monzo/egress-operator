@@ -498,6 +498,16 @@ staticResources:
           cluster: foo_TCP_443
           statPrefix: tcp_proxy
     name: foo_TCP_443
+statsConfig:
+  statsTags:
+  - regex: ^dynamicmodulescustom\.tls_observer\.version(\.(.+))$
+    tagName: tls_version
+  - regex: ^dynamicmodulescustom\.tls_observer\.cipher_suite(\.(.+))$
+    tagName: tls_cipher_suite
+  - regex: ^dynamicmodulescustom\.tls_observer\.key_exchange(\.(.+))$
+    tagName: tls_key_exchange
+  - regex: ^dynamicmodulescustom\.tls_observer\.group(\.(.+))$
+    tagName: tls_key_exchange_group
 `,
 			args: args{
 				es: &egressv1.ExternalService{
