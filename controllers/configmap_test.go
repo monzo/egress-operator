@@ -345,6 +345,185 @@ staticResources:
 				maxConns: &maxConnections,
 			},
 		},
+		{
+			name: "udp and tcp with tls observer",
+			want: `admin:
+  accessLog:
+  - name: envoy.stdout_access_log
+    typedConfig:
+      '@type': type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog
+      logFormat:
+        contentType: application/json; charset=UTF-8
+        omitEmptyValues: true
+        textFormatSource:
+          inlineString: |
+            [%START_TIME%] "%REQ(:METHOD)% %REQ(X-ENVOY-ORIGINAL-PATH?:PATH)% %PROTOCOL%" %RESPONSE_CODE% %RESPONSE_FLAGS% %BYTES_RECEIVED% %BYTES_SENT% %DURATION% %RESP(X-ENVOY-UPSTREAM-SERVICE-TIME)% "%REQ(X-FORWARDED-FOR)%" "%REQ(USER-AGENT)%" "%REQ(X-REQUEST-ID)%" "%REQ(:AUTHORITY)%" "%UPSTREAM_HOST%"
+  address:
+    socketAddress:
+      address: 0.0.0.0
+      portValue: 11000
+node:
+  cluster: foo
+staticResources:
+  clusters:
+  - connectTimeout: 1s
+    dnsLookupFamily: V4_ONLY
+    loadAssignment:
+      clusterName: foo_UDP_100
+      endpoints:
+      - lbEndpoints:
+        - endpoint:
+            address:
+              socketAddress:
+                address: google.com
+                portValue: 100
+                protocol: UDP
+    name: foo_UDP_100
+    type: LOGICAL_DNS
+    upstreamConnectionOptions:
+      tcpKeepalive:
+        keepaliveInterval: 5
+        keepaliveProbes: 3
+        keepaliveTime: 30
+  - connectTimeout: 1s
+    dnsLookupFamily: V4_ONLY
+    loadAssignment:
+      clusterName: foo_TCP_443
+      endpoints:
+      - lbEndpoints:
+        - endpoint:
+            address:
+              socketAddress:
+                address: google.com
+                portValue: 443
+    name: foo_TCP_443
+    type: LOGICAL_DNS
+    upstreamConnectionOptions:
+      tcpKeepalive:
+        keepaliveInterval: 5
+        keepaliveProbes: 3
+        keepaliveTime: 30
+  listeners:
+  - address:
+      socketAddress:
+        address: 0.0.0.0
+        portValue: 100
+        protocol: UDP
+    filterChains:
+    - filters:
+      - name: envoy.filters.udp_listener.udp_proxy
+        typedConfig:
+          '@type': type.googleapis.com/envoy.extensions.filters.udp.udp_proxy.v3.UdpProxyConfig
+          accessLog:
+          - name: envoy.stdout_access_log
+            typedConfig:
+              '@type': type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog
+              logFormat:
+                contentType: application/json; charset=UTF-8
+                jsonFormat:
+                  authority: '%REQ(:AUTHORITY)%'
+                  bytes_received: '%BYTES_RECEIVED%'
+                  bytes_sent: '%BYTES_SENT%'
+                  connection_termination_details: '%CONNECTION_TERMINATION_DETAILS%'
+                  downstream_local_address: '%DOWNSTREAM_LOCAL_ADDRESS%'
+                  downstream_remote_address: '%DOWNSTREAM_REMOTE_ADDRESS%'
+                  duration: '%DURATION%'
+                  method: '%REQ(:METHOD)%'
+                  path: '%REQ(X-ENVOY-ORIGINAL-PATH?:PATH)%'
+                  protocol: '%PROTOCOL%'
+                  requested_server_name: '%REQUESTED_SERVER_NAME%'
+                  response_code: '%RESPONSE_CODE%'
+                  response_code_details: '%RESPONSE_CODE_DETAILS%'
+                  response_flags: '%RESPONSE_FLAGS%'
+                  start_time: '%START_TIME%'
+                  upstream_cluster: '%UPSTREAM_CLUSTER%'
+                  upstream_host: '%UPSTREAM_HOST%'
+                  upstream_local_address: '%UPSTREAM_LOCAL_ADDRESS%'
+                  upstream_service_time: '%RESP(X-ENVOY-UPSTREAM-SERVICE-TIME)%'
+                  upstream_transport_failure_reason: '%UPSTREAM_TRANSPORT_FAILURE_REASON%'
+                  user_agent: '%REQ(USER-AGENT)%'
+                omitEmptyValues: true
+          cluster: foo_UDP_100
+          statPrefix: udp_proxy
+    name: foo_UDP_100
+  - address:
+      socketAddress:
+        address: 0.0.0.0
+        portValue: 443
+    filterChains:
+    - filters:
+      - name: envoy.filters.network.dynamic_modules
+        typedConfig:
+          '@type': type.googleapis.com/envoy.extensions.filters.network.dynamic_modules.v3.DynamicModuleNetworkFilter
+          dynamicModuleConfig:
+            name: tls_observer
+          filterName: tls_observer
+      - name: envoy.tcp_proxy
+        typedConfig:
+          '@type': type.googleapis.com/envoy.extensions.filters.network.tcp_proxy.v3.TcpProxy
+          accessLog:
+          - name: envoy.stdout_access_log
+            typedConfig:
+              '@type': type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog
+              logFormat:
+                contentType: application/json; charset=UTF-8
+                jsonFormat:
+                  authority: '%REQ(:AUTHORITY)%'
+                  bytes_received: '%BYTES_RECEIVED%'
+                  bytes_sent: '%BYTES_SENT%'
+                  connection_termination_details: '%CONNECTION_TERMINATION_DETAILS%'
+                  downstream_local_address: '%DOWNSTREAM_LOCAL_ADDRESS%'
+                  downstream_remote_address: '%DOWNSTREAM_REMOTE_ADDRESS%'
+                  duration: '%DURATION%'
+                  method: '%REQ(:METHOD)%'
+                  path: '%REQ(X-ENVOY-ORIGINAL-PATH?:PATH)%'
+                  protocol: '%PROTOCOL%'
+                  requested_server_name: '%REQUESTED_SERVER_NAME%'
+                  response_code: '%RESPONSE_CODE%'
+                  response_code_details: '%RESPONSE_CODE_DETAILS%'
+                  response_flags: '%RESPONSE_FLAGS%'
+                  start_time: '%START_TIME%'
+                  tls_cipher_suite: '%FILTER_STATE(egress.tls.cipher_suite:PLAIN)%'
+                  tls_key_exchange: '%FILTER_STATE(egress.tls.key_exchange:PLAIN)%'
+                  tls_key_exchange_group: '%FILTER_STATE(egress.tls.group:PLAIN)%'
+                  tls_key_exchange_group_id: '%FILTER_STATE(egress.tls.group_id:PLAIN)%'
+                  tls_version: '%FILTER_STATE(egress.tls.version:PLAIN)%'
+                  upstream_cluster: '%UPSTREAM_CLUSTER%'
+                  upstream_host: '%UPSTREAM_HOST%'
+                  upstream_local_address: '%UPSTREAM_LOCAL_ADDRESS%'
+                  upstream_service_time: '%RESP(X-ENVOY-UPSTREAM-SERVICE-TIME)%'
+                  upstream_transport_failure_reason: '%UPSTREAM_TRANSPORT_FAILURE_REASON%'
+                  user_agent: '%REQ(USER-AGENT)%'
+                omitEmptyValues: true
+          cluster: foo_TCP_443
+          statPrefix: tcp_proxy
+    name: foo_TCP_443
+`,
+			args: args{
+				es: &egressv1.ExternalService{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "foo",
+						Namespace: "foo",
+					},
+					Spec: egressv1.ExternalServiceSpec{
+						DnsName: "google.com",
+						Ports: []egressv1.ExternalServicePort{
+							{
+								Port:     100,
+								Protocol: &udp,
+							},
+							{
+								Port:     443,
+								Protocol: &tcp,
+							},
+						},
+						JsonClusterAccessLogs: true,
+						EnvoyTlsObserver:      true,
+					},
+				},
+				maxConns: nil,
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

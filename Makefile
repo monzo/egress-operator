@@ -59,6 +59,12 @@ docker-build: test
 docker-push:
 	docker push ${IMG}
 
+# Build and push an amd64 and arm64 image to ${IMG}, then print it with its digest.
+# Log in to the registry first.
+docker-multiarch-push: fmt vet
+	docker buildx build . -t ${IMG} --platform=linux/amd64,linux/arm64 --provenance false --push
+	@echo "${IMG}@$$(docker buildx imagetools inspect ${IMG} --format '{{.Manifest.Digest}}')"
+
 # find or download controller-gen
 # download controller-gen if necessary
 controller-gen:

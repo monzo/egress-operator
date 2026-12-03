@@ -110,6 +110,17 @@ spec:
       memory: 200Mi
 ```
 
+### Logging negotiated TLS parameters
+
+Gateways pass TLS through without terminating it. Set `envoyTlsObserver: true` (with
+`envoyJsonClusterAccessLogs: true`) to add the `tls_observer` Envoy dynamic module to the gateway's TCP listeners. It
+reads the server's handshake as it passes through, and adds `tls_version`, `tls_cipher_suite`, `tls_key_exchange`,
+`tls_key_exchange_group` and `tls_key_exchange_group_id` to the cluster access log. The fields are `null` for
+connections that don't start with TLS.
+
+`ENVOY_IMAGE` must be an Envoy image with `libtls_observer.so`, built for the same Envoy version, in its
+`ENVOY_DYNAMIC_MODULES_SEARCH_PATH`. If it isn't, Envoy fails to start on gateways with the observer turned on.
+
 ### Blocking non-gateway traffic
 
 This operator won't block any traffic for you, it simply sets up some permitted routes for traffic through the egress

@@ -16,6 +16,8 @@ import (
 	envoylistener "github.com/envoyproxy/go-control-plane/envoy/config/listener/v3"
 	streamv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/access_loggers/stream/v3"
 	aggregatev3 "github.com/envoyproxy/go-control-plane/envoy/extensions/clusters/aggregate/v3"
+	dynamicmodulesv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/dynamic_modules/v3"
+	netdynamicmodulesv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/dynamic_modules/v3"
 	tcpproxyv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/tcp_proxy/v3"
 	udpproxyv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/udp/udp_proxy/v3"
 	"github.com/golang/protobuf/jsonpb"
@@ -62,6 +64,22 @@ var (
 			"user_agent":                        {Kind: &structpb.Value_StringValue{StringValue: "%REQ(USER-AGENT)%"}},
 		},
 	}
+)
+
+// The tls_observer module stores what it reads from the server's handshake in these filter state keys.
+var tlsObserverLogFields = map[string]string{
+	"tls_version":               "%FILTER_STATE(egress.tls.version:PLAIN)%",
+	"tls_cipher_suite":          "%FILTER_STATE(egress.tls.cipher_suite:PLAIN)%",
+	"tls_key_exchange":          "%FILTER_STATE(egress.tls.key_exchange:PLAIN)%",
+	"tls_key_exchange_group":    "%FILTER_STATE(egress.tls.group:PLAIN)%",
+	"tls_key_exchange_group_id": "%FILTER_STATE(egress.tls.group_id:PLAIN)%",
+}
+
+const (
+	dynamicModulesNetworkFilterName = "envoy.filters.network.dynamic_modules"
+	// Envoy loads lib<name>.so from ENVOY_DYNAMIC_MODULES_SEARCH_PATH, which the gateway image sets.
+	tlsObserverModuleName = "tls_observer"
+	tlsObserverFilterName = "tls_observer"
 )
 
 const (
@@ -147,12 +165,23 @@ func getStdoutTextAccessLog(format string) ([]*accesslogfilterv3.AccessLog, erro
 	return accessLog, nil
 }
 
-func getJsonAccessLog() ([]*accesslogfilterv3.AccessLog, error) {
+func jsonLogFieldsWithTlsObserver() *structpb.Struct {
+	fields := make(map[string]*structpb.Value, len(jsonLogFields.Fields)+len(tlsObserverLogFields))
+	for k, v := range jsonLogFields.Fields {
+		fields[k] = v
+	}
+	for k, v := range tlsObserverLogFields {
+		fields[k] = structpb.NewStringValue(v)
+	}
+	return &structpb.Struct{Fields: fields}
+}
+
+func getJsonAccessLog(fields *structpb.Struct) ([]*accesslogfilterv3.AccessLog, error) {
 	ac, err := anypb.New(&streamv3.StdoutAccessLog{
 		AccessLogFormat: &streamv3.StdoutAccessLog_LogFormat{
 			LogFormat: &envoycorev3.SubstitutionFormatString{
 				Format: &envoycorev3.SubstitutionFormatString_JsonFormat{
-					JsonFormat: jsonLogFields,
+					JsonFormat: fields,
 				},
 				OmitEmptyValues: true,
 				ContentType:     "application/json; charset=UTF-8",
@@ -170,18 +199,39 @@ func getJsonAccessLog() ([]*accesslogfilterv3.AccessLog, error) {
 	return accessLog, nil
 }
 
-func getClusterAccessLog(es *egressv1.ExternalService) ([]*accesslogfilterv3.AccessLog, error) {
-	if es.Spec.JsonClusterAccessLogs {
-		return getJsonAccessLog()
+func getClusterAccessLog(es *egressv1.ExternalService, withTlsObserverFields bool) ([]*accesslogfilterv3.AccessLog, error) {
+	if !es.Spec.JsonClusterAccessLogs {
+		return getStdoutTextAccessLog(ClusterTextLogFormat)
 	}
-	return getStdoutTextAccessLog(ClusterTextLogFormat)
+	if withTlsObserverFields {
+		return getJsonAccessLog(jsonLogFieldsWithTlsObserver())
+	}
+	return getJsonAccessLog(jsonLogFields)
 }
 
 func getAdminAccessLog(es *egressv1.ExternalService) ([]*accesslogfilterv3.AccessLog, error) {
 	if es.Spec.JsonAdminAccessLogs {
-		return getJsonAccessLog()
+		return getJsonAccessLog(jsonLogFields)
 	}
 	return getStdoutTextAccessLog(AdminTextLogFormat)
+}
+
+func tlsObserverFilter() (*envoylistener.Filter, error) {
+	filterConfig, err := anypb.New(&netdynamicmodulesv3.DynamicModuleNetworkFilter{
+		DynamicModuleConfig: &dynamicmodulesv3.DynamicModuleConfig{
+			Name: tlsObserverModuleName,
+		},
+		FilterName: tlsObserverFilterName,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &envoylistener.Filter{
+		Name: dynamicModulesNetworkFilterName,
+		ConfigType: &envoylistener.Filter_TypedConfig{
+			TypedConfig: filterConfig,
+		},
+	}, nil
 }
 
 func envoyConfig(es *egressv1.ExternalService) (string, error) {
@@ -190,9 +240,23 @@ func envoyConfig(es *egressv1.ExternalService) (string, error) {
 		return "", err
 	}
 
-	clusterAccessLog, err := getClusterAccessLog(es)
+	clusterAccessLog, err := getClusterAccessLog(es, false)
 	if err != nil {
 		return "", err
+	}
+
+	tcpClusterAccessLog, err := getClusterAccessLog(es, es.Spec.EnvoyTlsObserver)
+	if err != nil {
+		return "", err
+	}
+
+	var tcpFilters []*envoylistener.Filter
+	if es.Spec.EnvoyTlsObserver {
+		filter, err := tlsObserverFilter()
+		if err != nil {
+			return "", err
+		}
+		tcpFilters = append(tcpFilters, filter)
 	}
 
 	config := bootstrap.Bootstrap{
@@ -303,7 +367,7 @@ func envoyConfig(es *egressv1.ExternalService) (string, error) {
 		switch protocol {
 		case envoycorev3.SocketAddress_TCP:
 			filterConfig, err := anypb.New(&tcpproxyv3.TcpProxy{
-				AccessLog:  clusterAccessLog,
+				AccessLog:  tcpClusterAccessLog,
 				StatPrefix: "tcp_proxy",
 				ClusterSpecifier: &tcpproxyv3.TcpProxy_Cluster{
 					Cluster: clusterNameForListener,
@@ -312,6 +376,13 @@ func envoyConfig(es *egressv1.ExternalService) (string, error) {
 			if err != nil {
 				return "", err
 			}
+
+			// tcp_proxy is a terminal filter, so it must come last.
+			filters := append(append([]*envoylistener.Filter{}, tcpFilters...), &envoylistener.Filter{
+				Name: "envoy.tcp_proxy",
+				ConfigType: &envoylistener.Filter_TypedConfig{
+					TypedConfig: filterConfig,
+				}})
 
 			listener = &envoylistener.Listener{
 				Name: name,
@@ -324,11 +395,8 @@ func envoyConfig(es *egressv1.ExternalService) (string, error) {
 								PortValue: uint32(port.Port),
 							}}}},
 				FilterChains: []*envoylistener.FilterChain{{
-					Filters: []*envoylistener.Filter{{
-						Name: "envoy.tcp_proxy",
-						ConfigType: &envoylistener.Filter_TypedConfig{
-							TypedConfig: filterConfig,
-						}}}}},
+					Filters: filters,
+				}},
 			}
 		case envoycorev3.SocketAddress_UDP:
 			filterConfig, err := anypb.New(&udpproxyv3.UdpProxyConfig{
