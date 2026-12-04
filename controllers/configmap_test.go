@@ -346,7 +346,7 @@ staticResources:
 			},
 		},
 		{
-			name: "udp and tcp with tls observer",
+			name: "udp and tcp with handshake observer",
 			want: `admin:
   accessLog:
   - name: envoy.stdout_access_log
@@ -456,8 +456,8 @@ staticResources:
         typedConfig:
           '@type': type.googleapis.com/envoy.extensions.filters.network.dynamic_modules.v3.DynamicModuleNetworkFilter
           dynamicModuleConfig:
-            name: tls_observer
-          filterName: tls_observer
+            name: handshake_observer
+          filterName: handshake_observer
       - name: envoy.tcp_proxy
         typedConfig:
           '@type': type.googleapis.com/envoy.extensions.filters.network.tcp_proxy.v3.TcpProxy
@@ -475,6 +475,7 @@ staticResources:
                   downstream_local_address: '%DOWNSTREAM_LOCAL_ADDRESS%'
                   downstream_remote_address: '%DOWNSTREAM_REMOTE_ADDRESS%'
                   duration: '%DURATION%'
+                  handshake_protocol: '%FILTER_STATE(egress.protocol:PLAIN)%'
                   method: '%REQ(:METHOD)%'
                   path: '%REQ(X-ENVOY-ORIGINAL-PATH?:PATH)%'
                   protocol: '%PROTOCOL%'
@@ -482,6 +483,14 @@ staticResources:
                   response_code: '%RESPONSE_CODE%'
                   response_code_details: '%RESPONSE_CODE_DETAILS%'
                   response_flags: '%RESPONSE_FLAGS%'
+                  ssh_cipher: '%FILTER_STATE(egress.ssh.cipher:PLAIN)%'
+                  ssh_client_version: '%FILTER_STATE(egress.ssh.client_version:PLAIN)%'
+                  ssh_host_key_algorithm: '%FILTER_STATE(egress.ssh.host_key_algorithm:PLAIN)%'
+                  ssh_host_key_fingerprint: '%FILTER_STATE(egress.ssh.host_key_fingerprint:PLAIN)%'
+                  ssh_kex: '%FILTER_STATE(egress.ssh.kex:PLAIN)%'
+                  ssh_key_exchange: '%FILTER_STATE(egress.ssh.key_exchange:PLAIN)%'
+                  ssh_mac: '%FILTER_STATE(egress.ssh.mac:PLAIN)%'
+                  ssh_server_version: '%FILTER_STATE(egress.ssh.server_version:PLAIN)%'
                   start_time: '%START_TIME%'
                   tls_cipher_suite: '%FILTER_STATE(egress.tls.cipher_suite:PLAIN)%'
                   tls_key_exchange: '%FILTER_STATE(egress.tls.key_exchange:PLAIN)%'
@@ -500,14 +509,26 @@ staticResources:
     name: foo_TCP_443
 statsConfig:
   statsTags:
-  - regex: ^dynamicmodulescustom\.tls_observer\.version(\.(.+))$
+  - regex: ^dynamicmodulescustom\.handshake_observer\.protocol(\.(.+))$
+    tagName: handshake_protocol
+  - regex: ^dynamicmodulescustom\.handshake_observer\.tls_version(\.(.+))$
     tagName: tls_version
-  - regex: ^dynamicmodulescustom\.tls_observer\.cipher_suite(\.(.+))$
+  - regex: ^dynamicmodulescustom\.handshake_observer\.tls_cipher_suite(\.(.+))$
     tagName: tls_cipher_suite
-  - regex: ^dynamicmodulescustom\.tls_observer\.key_exchange(\.(.+))$
+  - regex: ^dynamicmodulescustom\.handshake_observer\.tls_key_exchange(\.(.+))$
     tagName: tls_key_exchange
-  - regex: ^dynamicmodulescustom\.tls_observer\.group(\.(.+))$
+  - regex: ^dynamicmodulescustom\.handshake_observer\.tls_key_exchange_group(\.(.+))$
     tagName: tls_key_exchange_group
+  - regex: ^dynamicmodulescustom\.handshake_observer\.ssh_kex(\.(.+))$
+    tagName: ssh_kex
+  - regex: ^dynamicmodulescustom\.handshake_observer\.ssh_key_exchange(\.(.+))$
+    tagName: ssh_key_exchange
+  - regex: ^dynamicmodulescustom\.handshake_observer\.ssh_host_key_algorithm(\.(.+))$
+    tagName: ssh_host_key_algorithm
+  - regex: ^dynamicmodulescustom\.handshake_observer\.ssh_cipher(\.(.+))$
+    tagName: ssh_cipher
+  - regex: ^dynamicmodulescustom\.handshake_observer\.ssh_mac(\.(.+))$
+    tagName: ssh_mac
 `,
 			args: args{
 				es: &egressv1.ExternalService{
@@ -527,8 +548,8 @@ statsConfig:
 								Protocol: &tcp,
 							},
 						},
-						JsonClusterAccessLogs: true,
-						EnvoyTlsObserver:      true,
+						JsonClusterAccessLogs:  true,
+						EnvoyHandshakeObserver: true,
 					},
 				},
 				maxConns: nil,

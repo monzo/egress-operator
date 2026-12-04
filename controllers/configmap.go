@@ -67,33 +67,49 @@ var (
 	}
 )
 
-// The tls_observer module stores what it reads from the server's handshake in these filter state keys.
-var tlsObserverLogFields = map[string]string{
+// The handshake_observer module stores what it reads from each connection's TLS or SSH handshake in these filter state
+// keys.
+var handshakeObserverLogFields = map[string]string{
+	"handshake_protocol":        "%FILTER_STATE(egress.protocol:PLAIN)%",
 	"tls_version":               "%FILTER_STATE(egress.tls.version:PLAIN)%",
 	"tls_cipher_suite":          "%FILTER_STATE(egress.tls.cipher_suite:PLAIN)%",
 	"tls_key_exchange":          "%FILTER_STATE(egress.tls.key_exchange:PLAIN)%",
 	"tls_key_exchange_group":    "%FILTER_STATE(egress.tls.group:PLAIN)%",
 	"tls_key_exchange_group_id": "%FILTER_STATE(egress.tls.group_id:PLAIN)%",
+	"ssh_client_version":        "%FILTER_STATE(egress.ssh.client_version:PLAIN)%",
+	"ssh_server_version":        "%FILTER_STATE(egress.ssh.server_version:PLAIN)%",
+	"ssh_kex":                   "%FILTER_STATE(egress.ssh.kex:PLAIN)%",
+	"ssh_key_exchange":          "%FILTER_STATE(egress.ssh.key_exchange:PLAIN)%",
+	"ssh_host_key_algorithm":    "%FILTER_STATE(egress.ssh.host_key_algorithm:PLAIN)%",
+	"ssh_host_key_fingerprint":  "%FILTER_STATE(egress.ssh.host_key_fingerprint:PLAIN)%",
+	"ssh_cipher":                "%FILTER_STATE(egress.ssh.cipher:PLAIN)%",
+	"ssh_mac":                   "%FILTER_STATE(egress.ssh.mac:PLAIN)%",
 }
 
-// The tls_observer module can't tag its counters, so it puts each value in the counter name, e.g.
-// dynamicmodulescustom.tls_observer.group.x25519mlkem768. These tags turn each dimension into one metric with
-// the value as a label.
-var tlsObserverStatsTags = []struct {
+// The handshake_observer module can't tag its counters, so it puts each value in the counter name, e.g.
+// dynamicmodulescustom.handshake_observer.tls_key_exchange_group.x25519mlkem768. These tags turn each dimension into one
+// metric with the value as a label.
+var handshakeObserverStatsTags = []struct {
 	dimension string
 	tagName   string
 }{
-	{dimension: "version", tagName: "tls_version"},
-	{dimension: "cipher_suite", tagName: "tls_cipher_suite"},
-	{dimension: "key_exchange", tagName: "tls_key_exchange"},
-	{dimension: "group", tagName: "tls_key_exchange_group"},
+	{dimension: "protocol", tagName: "handshake_protocol"},
+	{dimension: "tls_version", tagName: "tls_version"},
+	{dimension: "tls_cipher_suite", tagName: "tls_cipher_suite"},
+	{dimension: "tls_key_exchange", tagName: "tls_key_exchange"},
+	{dimension: "tls_key_exchange_group", tagName: "tls_key_exchange_group"},
+	{dimension: "ssh_kex", tagName: "ssh_kex"},
+	{dimension: "ssh_key_exchange", tagName: "ssh_key_exchange"},
+	{dimension: "ssh_host_key_algorithm", tagName: "ssh_host_key_algorithm"},
+	{dimension: "ssh_cipher", tagName: "ssh_cipher"},
+	{dimension: "ssh_mac", tagName: "ssh_mac"},
 }
 
 const (
 	dynamicModulesNetworkFilterName = "envoy.filters.network.dynamic_modules"
 	// Envoy loads lib<name>.so from ENVOY_DYNAMIC_MODULES_SEARCH_PATH, which the gateway image sets.
-	tlsObserverModuleName = "tls_observer"
-	tlsObserverFilterName = "tls_observer"
+	handshakeObserverModuleName = "handshake_observer"
+	handshakeObserverFilterName = "handshake_observer"
 )
 
 const (
@@ -179,12 +195,12 @@ func getStdoutTextAccessLog(format string) ([]*accesslogfilterv3.AccessLog, erro
 	return accessLog, nil
 }
 
-func jsonLogFieldsWithTlsObserver() *structpb.Struct {
-	fields := make(map[string]*structpb.Value, len(jsonLogFields.Fields)+len(tlsObserverLogFields))
+func jsonLogFieldsWithHandshakeObserver() *structpb.Struct {
+	fields := make(map[string]*structpb.Value, len(jsonLogFields.Fields)+len(handshakeObserverLogFields))
 	for k, v := range jsonLogFields.Fields {
 		fields[k] = v
 	}
-	for k, v := range tlsObserverLogFields {
+	for k, v := range handshakeObserverLogFields {
 		fields[k] = structpb.NewStringValue(v)
 	}
 	return &structpb.Struct{Fields: fields}
@@ -213,12 +229,12 @@ func getJsonAccessLog(fields *structpb.Struct) ([]*accesslogfilterv3.AccessLog, 
 	return accessLog, nil
 }
 
-func getClusterAccessLog(es *egressv1.ExternalService, withTlsObserverFields bool) ([]*accesslogfilterv3.AccessLog, error) {
+func getClusterAccessLog(es *egressv1.ExternalService, withHandshakeObserverFields bool) ([]*accesslogfilterv3.AccessLog, error) {
 	if !es.Spec.JsonClusterAccessLogs {
 		return getStdoutTextAccessLog(ClusterTextLogFormat)
 	}
-	if withTlsObserverFields {
-		return getJsonAccessLog(jsonLogFieldsWithTlsObserver())
+	if withHandshakeObserverFields {
+		return getJsonAccessLog(jsonLogFieldsWithHandshakeObserver())
 	}
 	return getJsonAccessLog(jsonLogFields)
 }
@@ -230,12 +246,12 @@ func getAdminAccessLog(es *egressv1.ExternalService) ([]*accesslogfilterv3.Acces
 	return getStdoutTextAccessLog(AdminTextLogFormat)
 }
 
-func tlsObserverFilter() (*envoylistener.Filter, error) {
+func handshakeObserverFilter() (*envoylistener.Filter, error) {
 	filterConfig, err := anypb.New(&netdynamicmodulesv3.DynamicModuleNetworkFilter{
 		DynamicModuleConfig: &dynamicmodulesv3.DynamicModuleConfig{
-			Name: tlsObserverModuleName,
+			Name: handshakeObserverModuleName,
 		},
-		FilterName: tlsObserverFilterName,
+		FilterName: handshakeObserverFilterName,
 	})
 	if err != nil {
 		return nil, err
@@ -248,13 +264,13 @@ func tlsObserverFilter() (*envoylistener.Filter, error) {
 	}, nil
 }
 
-func tlsObserverStatsConfig() *metricsv3.StatsConfig {
+func handshakeObserverStatsConfig() *metricsv3.StatsConfig {
 	statsConfig := &metricsv3.StatsConfig{}
-	for _, tag := range tlsObserverStatsTags {
+	for _, tag := range handshakeObserverStatsTags {
 		statsConfig.StatsTags = append(statsConfig.StatsTags, &metricsv3.TagSpecifier{
 			TagName: tag.tagName,
 			TagValue: &metricsv3.TagSpecifier_Regex{
-				Regex: fmt.Sprintf(`^dynamicmodulescustom\.tls_observer\.%s(\.(.+))$`, tag.dimension),
+				Regex: fmt.Sprintf(`^dynamicmodulescustom\.handshake_observer\.%s(\.(.+))$`, tag.dimension),
 			},
 		})
 	}
@@ -272,14 +288,14 @@ func envoyConfig(es *egressv1.ExternalService) (string, error) {
 		return "", err
 	}
 
-	tcpClusterAccessLog, err := getClusterAccessLog(es, es.Spec.EnvoyTlsObserver)
+	tcpClusterAccessLog, err := getClusterAccessLog(es, es.Spec.EnvoyHandshakeObserver)
 	if err != nil {
 		return "", err
 	}
 
 	var tcpFilters []*envoylistener.Filter
-	if es.Spec.EnvoyTlsObserver {
-		filter, err := tlsObserverFilter()
+	if es.Spec.EnvoyHandshakeObserver {
+		filter, err := handshakeObserverFilter()
 		if err != nil {
 			return "", err
 		}
@@ -304,8 +320,8 @@ func envoyConfig(es *egressv1.ExternalService) (string, error) {
 		},
 		StaticResources: &bootstrap.Bootstrap_StaticResources{},
 	}
-	if es.Spec.EnvoyTlsObserver {
-		config.StatsConfig = tlsObserverStatsConfig()
+	if es.Spec.EnvoyHandshakeObserver {
+		config.StatsConfig = handshakeObserverStatsConfig()
 	}
 
 	for _, port := range es.Spec.Ports {
