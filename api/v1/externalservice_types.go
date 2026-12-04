@@ -90,6 +90,14 @@ type ExternalServiceSpec struct {
 	// +optional
 	JsonClusterAccessLogs bool `json:"envoyJsonClusterAccessLogs,omitempty"`
 
+	// Adds the handshake_observer Envoy dynamic module to TCP listeners. It records what each connection's TLS or SSH
+	// handshake negotiated, such as the TLS version and key exchange group or the SSH algorithms and host key
+	// fingerprint, without terminating either. The fields only appear in JSON cluster access logs
+	// (envoyJsonClusterAccessLogs). The gateway image (ENVOY_IMAGE) must include the module, or Envoy fails to start.
+	// Defaults to false
+	// +optional
+	EnvoyHandshakeObserver bool `json:"envoyHandshakeObserver,omitempty"`
+
 	// TopologySpreadSkews is a struct that allows overriding the topology spread skews for the service
 	// +optional
 	TopologySpreadSkews TopologySpreadSkews `json:"topologySpreadSkews,omitempty"`

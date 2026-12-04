@@ -14,8 +14,11 @@ import (
 	envoycorev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	envoyendpoint "github.com/envoyproxy/go-control-plane/envoy/config/endpoint/v3"
 	envoylistener "github.com/envoyproxy/go-control-plane/envoy/config/listener/v3"
+	metricsv3 "github.com/envoyproxy/go-control-plane/envoy/config/metrics/v3"
 	streamv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/access_loggers/stream/v3"
 	aggregatev3 "github.com/envoyproxy/go-control-plane/envoy/extensions/clusters/aggregate/v3"
+	dynamicmodulesv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/dynamic_modules/v3"
+	netdynamicmodulesv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/dynamic_modules/v3"
 	tcpproxyv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/tcp_proxy/v3"
 	udpproxyv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/udp/udp_proxy/v3"
 	"github.com/golang/protobuf/jsonpb"
@@ -62,6 +65,51 @@ var (
 			"user_agent":                        {Kind: &structpb.Value_StringValue{StringValue: "%REQ(USER-AGENT)%"}},
 		},
 	}
+)
+
+// The handshake_observer module stores what it reads from each connection's TLS or SSH handshake in these filter state
+// keys.
+var handshakeObserverLogFields = map[string]string{
+	"handshake_protocol":        "%FILTER_STATE(egress.protocol:PLAIN)%",
+	"tls_version":               "%FILTER_STATE(egress.tls.version:PLAIN)%",
+	"tls_cipher_suite":          "%FILTER_STATE(egress.tls.cipher_suite:PLAIN)%",
+	"tls_key_exchange":          "%FILTER_STATE(egress.tls.key_exchange:PLAIN)%",
+	"tls_key_exchange_group":    "%FILTER_STATE(egress.tls.group:PLAIN)%",
+	"tls_key_exchange_group_id": "%FILTER_STATE(egress.tls.group_id:PLAIN)%",
+	"ssh_client_version":        "%FILTER_STATE(egress.ssh.client_version:PLAIN)%",
+	"ssh_server_version":        "%FILTER_STATE(egress.ssh.server_version:PLAIN)%",
+	"ssh_kex":                   "%FILTER_STATE(egress.ssh.kex:PLAIN)%",
+	"ssh_key_exchange":          "%FILTER_STATE(egress.ssh.key_exchange:PLAIN)%",
+	"ssh_host_key_algorithm":    "%FILTER_STATE(egress.ssh.host_key_algorithm:PLAIN)%",
+	"ssh_host_key_fingerprint":  "%FILTER_STATE(egress.ssh.host_key_fingerprint:PLAIN)%",
+	"ssh_cipher":                "%FILTER_STATE(egress.ssh.cipher:PLAIN)%",
+	"ssh_mac":                   "%FILTER_STATE(egress.ssh.mac:PLAIN)%",
+}
+
+// The handshake_observer module can't tag its counters, so it puts each value in the counter name, e.g.
+// dynamicmodulescustom.handshake_observer.tls_key_exchange_group.x25519mlkem768. These tags turn each dimension into one
+// metric with the value as a label.
+var handshakeObserverStatsTags = []struct {
+	dimension string
+	tagName   string
+}{
+	{dimension: "protocol", tagName: "handshake_protocol"},
+	{dimension: "tls_version", tagName: "tls_version"},
+	{dimension: "tls_cipher_suite", tagName: "tls_cipher_suite"},
+	{dimension: "tls_key_exchange", tagName: "tls_key_exchange"},
+	{dimension: "tls_key_exchange_group", tagName: "tls_key_exchange_group"},
+	{dimension: "ssh_kex", tagName: "ssh_kex"},
+	{dimension: "ssh_key_exchange", tagName: "ssh_key_exchange"},
+	{dimension: "ssh_host_key_algorithm", tagName: "ssh_host_key_algorithm"},
+	{dimension: "ssh_cipher", tagName: "ssh_cipher"},
+	{dimension: "ssh_mac", tagName: "ssh_mac"},
+}
+
+const (
+	dynamicModulesNetworkFilterName = "envoy.filters.network.dynamic_modules"
+	// Envoy loads lib<name>.so from ENVOY_DYNAMIC_MODULES_SEARCH_PATH, which the gateway image sets.
+	handshakeObserverModuleName = "handshake_observer"
+	handshakeObserverFilterName = "handshake_observer"
 )
 
 const (
@@ -147,12 +195,23 @@ func getStdoutTextAccessLog(format string) ([]*accesslogfilterv3.AccessLog, erro
 	return accessLog, nil
 }
 
-func getJsonAccessLog() ([]*accesslogfilterv3.AccessLog, error) {
+func jsonLogFieldsWithHandshakeObserver() *structpb.Struct {
+	fields := make(map[string]*structpb.Value, len(jsonLogFields.Fields)+len(handshakeObserverLogFields))
+	for k, v := range jsonLogFields.Fields {
+		fields[k] = v
+	}
+	for k, v := range handshakeObserverLogFields {
+		fields[k] = structpb.NewStringValue(v)
+	}
+	return &structpb.Struct{Fields: fields}
+}
+
+func getJsonAccessLog(fields *structpb.Struct) ([]*accesslogfilterv3.AccessLog, error) {
 	ac, err := anypb.New(&streamv3.StdoutAccessLog{
 		AccessLogFormat: &streamv3.StdoutAccessLog_LogFormat{
 			LogFormat: &envoycorev3.SubstitutionFormatString{
 				Format: &envoycorev3.SubstitutionFormatString_JsonFormat{
-					JsonFormat: jsonLogFields,
+					JsonFormat: fields,
 				},
 				OmitEmptyValues: true,
 				ContentType:     "application/json; charset=UTF-8",
@@ -170,18 +229,52 @@ func getJsonAccessLog() ([]*accesslogfilterv3.AccessLog, error) {
 	return accessLog, nil
 }
 
-func getClusterAccessLog(es *egressv1.ExternalService) ([]*accesslogfilterv3.AccessLog, error) {
-	if es.Spec.JsonClusterAccessLogs {
-		return getJsonAccessLog()
+func getClusterAccessLog(es *egressv1.ExternalService, withHandshakeObserverFields bool) ([]*accesslogfilterv3.AccessLog, error) {
+	if !es.Spec.JsonClusterAccessLogs {
+		return getStdoutTextAccessLog(ClusterTextLogFormat)
 	}
-	return getStdoutTextAccessLog(ClusterTextLogFormat)
+	if withHandshakeObserverFields {
+		return getJsonAccessLog(jsonLogFieldsWithHandshakeObserver())
+	}
+	return getJsonAccessLog(jsonLogFields)
 }
 
 func getAdminAccessLog(es *egressv1.ExternalService) ([]*accesslogfilterv3.AccessLog, error) {
 	if es.Spec.JsonAdminAccessLogs {
-		return getJsonAccessLog()
+		return getJsonAccessLog(jsonLogFields)
 	}
 	return getStdoutTextAccessLog(AdminTextLogFormat)
+}
+
+func handshakeObserverFilter() (*envoylistener.Filter, error) {
+	filterConfig, err := anypb.New(&netdynamicmodulesv3.DynamicModuleNetworkFilter{
+		DynamicModuleConfig: &dynamicmodulesv3.DynamicModuleConfig{
+			Name: handshakeObserverModuleName,
+		},
+		FilterName: handshakeObserverFilterName,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &envoylistener.Filter{
+		Name: dynamicModulesNetworkFilterName,
+		ConfigType: &envoylistener.Filter_TypedConfig{
+			TypedConfig: filterConfig,
+		},
+	}, nil
+}
+
+func handshakeObserverStatsConfig() *metricsv3.StatsConfig {
+	statsConfig := &metricsv3.StatsConfig{}
+	for _, tag := range handshakeObserverStatsTags {
+		statsConfig.StatsTags = append(statsConfig.StatsTags, &metricsv3.TagSpecifier{
+			TagName: tag.tagName,
+			TagValue: &metricsv3.TagSpecifier_Regex{
+				Regex: fmt.Sprintf(`^dynamicmodulescustom\.handshake_observer\.%s(\.(.+))$`, tag.dimension),
+			},
+		})
+	}
+	return statsConfig
 }
 
 func envoyConfig(es *egressv1.ExternalService) (string, error) {
@@ -190,9 +283,23 @@ func envoyConfig(es *egressv1.ExternalService) (string, error) {
 		return "", err
 	}
 
-	clusterAccessLog, err := getClusterAccessLog(es)
+	clusterAccessLog, err := getClusterAccessLog(es, false)
 	if err != nil {
 		return "", err
+	}
+
+	tcpClusterAccessLog, err := getClusterAccessLog(es, es.Spec.EnvoyHandshakeObserver)
+	if err != nil {
+		return "", err
+	}
+
+	var tcpFilters []*envoylistener.Filter
+	if es.Spec.EnvoyHandshakeObserver {
+		filter, err := handshakeObserverFilter()
+		if err != nil {
+			return "", err
+		}
+		tcpFilters = append(tcpFilters, filter)
 	}
 
 	config := bootstrap.Bootstrap{
@@ -212,6 +319,9 @@ func envoyConfig(es *egressv1.ExternalService) (string, error) {
 			AccessLog: adminAccessLog,
 		},
 		StaticResources: &bootstrap.Bootstrap_StaticResources{},
+	}
+	if es.Spec.EnvoyHandshakeObserver {
+		config.StatsConfig = handshakeObserverStatsConfig()
 	}
 
 	for _, port := range es.Spec.Ports {
@@ -303,7 +413,7 @@ func envoyConfig(es *egressv1.ExternalService) (string, error) {
 		switch protocol {
 		case envoycorev3.SocketAddress_TCP:
 			filterConfig, err := anypb.New(&tcpproxyv3.TcpProxy{
-				AccessLog:  clusterAccessLog,
+				AccessLog:  tcpClusterAccessLog,
 				StatPrefix: "tcp_proxy",
 				ClusterSpecifier: &tcpproxyv3.TcpProxy_Cluster{
 					Cluster: clusterNameForListener,
@@ -312,6 +422,13 @@ func envoyConfig(es *egressv1.ExternalService) (string, error) {
 			if err != nil {
 				return "", err
 			}
+
+			// tcp_proxy is a terminal filter, so it must come last.
+			filters := append(append([]*envoylistener.Filter{}, tcpFilters...), &envoylistener.Filter{
+				Name: "envoy.tcp_proxy",
+				ConfigType: &envoylistener.Filter_TypedConfig{
+					TypedConfig: filterConfig,
+				}})
 
 			listener = &envoylistener.Listener{
 				Name: name,
@@ -324,11 +441,8 @@ func envoyConfig(es *egressv1.ExternalService) (string, error) {
 								PortValue: uint32(port.Port),
 							}}}},
 				FilterChains: []*envoylistener.FilterChain{{
-					Filters: []*envoylistener.Filter{{
-						Name: "envoy.tcp_proxy",
-						ConfigType: &envoylistener.Filter_TypedConfig{
-							TypedConfig: filterConfig,
-						}}}}},
+					Filters: filters,
+				}},
 			}
 		case envoycorev3.SocketAddress_UDP:
 			filterConfig, err := anypb.New(&udpproxyv3.UdpProxyConfig{

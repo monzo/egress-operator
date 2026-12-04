@@ -110,6 +110,31 @@ spec:
       memory: 200Mi
 ```
 
+### Logging negotiated TLS and SSH parameters
+
+Gateways pass TLS and SSH through without terminating them. Set `envoyHandshakeObserver: true` (with
+`envoyJsonClusterAccessLogs: true`) to add the `handshake_observer` Envoy dynamic module to the gateway's TCP
+listeners. It reads each connection's handshake as it passes through and adds what was negotiated to the cluster
+access log. `handshake_protocol` is `tls`, `ssh` or `unrecognised`.
+
+- TLS connections get `tls_version`, `tls_cipher_suite`, `tls_key_exchange`, `tls_key_exchange_group` and
+  `tls_key_exchange_group_id`.
+- SSH connections get `ssh_client_version`, `ssh_server_version`, `ssh_kex`, `ssh_key_exchange`,
+  `ssh_host_key_algorithm`, `ssh_host_key_fingerprint`, `ssh_cipher` and `ssh_mac`.
+
+Fields that don't apply to a connection are `null`.
+
+The module also counts connections in Envoy stats, which the admin endpoint serves with the gateway's other metrics.
+The operator adds `stats_tags` so each dimension is one metric with a label, e.g.
+`envoy_dynamicmodulescustom_handshake_observer_tls_version{tls_version="tls13"}`. `..._protocol` is labelled
+`handshake_protocol`. The others are each labelled with their own name:
+
+- TLS: `..._tls_version`, `..._tls_cipher_suite`, `..._tls_key_exchange` and `..._tls_key_exchange_group`
+- SSH: `..._ssh_kex`, `..._ssh_key_exchange`, `..._ssh_host_key_algorithm`, `..._ssh_cipher` and `..._ssh_mac`
+
+`ENVOY_IMAGE` must be an Envoy image with `libhandshake_observer.so`, built for the same Envoy version, in its
+`ENVOY_DYNAMIC_MODULES_SEARCH_PATH`. If it isn't, Envoy fails to start on gateways with the observer turned on.
+
 ### Blocking non-gateway traffic
 
 This operator won't block any traffic for you, it simply sets up some permitted routes for traffic through the egress

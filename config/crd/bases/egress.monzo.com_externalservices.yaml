@@ -53,6 +53,14 @@ spec:
                   for this cluster, in seconds\nSee\thttps://www.envoyproxy.io/docs/envoy/latest/api-v3/config/cluster/v3/cluster.proto"
                 format: int64
                 type: integer
+              envoyHandshakeObserver:
+                description: |-
+                  Adds the handshake_observer Envoy dynamic module to TCP listeners. It records what each connection's TLS or SSH
+                  handshake negotiated, such as the TLS version and key exchange group or the SSH algorithms and host key
+                  fingerprint, without terminating either. The fields only appear in JSON cluster access logs
+                  (envoyJsonClusterAccessLogs). The gateway image (ENVOY_IMAGE) must include the module, or Envoy fails to start.
+                  Defaults to false
+                type: boolean
               envoyJsonAdminAccessLogs:
                 description: |-
                   Output admin logs in JSON format as opposed to a text string.
